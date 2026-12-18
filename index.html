@@ -2757,6 +2757,12 @@
       background: rgba(255, 255, 255, 0.12);
     }
 
+    .dock-action-btn[hidden] { display: none !important; }
+    .dock-action-btn.active {
+      background: rgba(248, 206, 70, 0.22);
+      border-color: rgba(248, 206, 70, 0.45);
+    }
+
     /* ——— Responsive ——— */
     @media (max-width: 880px) {
       #editorialPlaque { display: none; }
@@ -2766,12 +2772,25 @@
       .brand-title { font-size: 13px; }
       .brand-sub { font-size: 8px; }
       #controlDock {
-        gap: 6px 7px;
-        padding: 8px 10px;
+        display: grid;
+        grid-template-columns: auto auto;
+        justify-content: center;
+        align-items: center;
+        gap: 8px 14px;
+        padding: 10px 12px;
         border-radius: 22px;
+        width: min(372px, calc(100vw - 16px));
         max-width: calc(100vw - 16px);
         bottom: max(10px, env(safe-area-inset-bottom));
       }
+      /* Row 1: palettes 1-7 complete; Row 2: formation + pose; Row 3: glaze + actions */
+      #controlDock > .dock-group:nth-child(1) { grid-column: 1 / -1; justify-self: center; }
+      #controlDock > .dock-group:nth-child(3) { justify-self: end; }
+      #controlDock > .dock-group:nth-child(4) { justify-self: start; }
+      #controlDock > .dock-group:nth-child(6) { justify-self: end; }
+      #controlDock > .dock-group:nth-child(8) { justify-self: start; }
+      .dock-action-btn { width: 40px; height: 40px; }
+      .seg-track button { width: 42px; height: 36px; }
       .dock-divider { display: none; }
       .count-pill { display: none; }
       .util-btn { width: 40px; height: 40px; }
@@ -2911,6 +2930,13 @@
         <svg viewBox="0 0 24 24"><path d="M2 12c2.5-4.5 5-4.5 7.5 0s5 4.5 7.5 0 3.5-3.5 5-1"/></svg>
       </button>
       <span class="count-pill" id="nailongCountBadge" data-tip="挂饰数量 · Ornaments"><span id="nailongCountNum">64</span></span>
+      <button type="button" id="addPhotoBtn" class="dock-action-btn" data-tip="加照片替换挂饰 · Photos（只在本地处理，不上传）" aria-label="Add Photos">
+        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M4 17l5-4 4 3 3-2 4 3"/></svg>
+      </button>
+      <button type="button" id="removePhotoBtn" class="dock-action-btn" data-tip="移除照片 · Remove Photos" aria-label="Remove Photos" hidden>
+        <svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg>
+      </button>
+      <input type="file" id="photoFileInput" accept="image/*" multiple hidden>
     </div>
     <span class="dock-divider" aria-hidden="true"></span>
   <!-- Editorial plaque & live sway telemetry -->
@@ -2955,7 +2981,21 @@
       // 2. Synthesized Mochi Foley + Celesta Audio Engine
       // =========================================================================
       const PENTATONIC_HZ = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66];
-      const CAROL_MELODY = [4, 4, 4, 4, 4, 4, 4, 6, 0, 2, 4, 5, 5, 5, 5, 4, 4, 4, 2, 2, 4, 2, 6];
+      // Jingle Bells chorus, exact pitches & rhythm (C major, octave 5 for music-box register).
+      // [frequency Hz, duration in quarter-note beats]; 0 Hz = rest.
+      // E E E- | E E E- | E G C D | E--- | F F F F | F E E E | E D D E | D- G-
+      const CAROL_BEAT_MS = 420;
+      const CAROL_NOTES = [
+        [659.25, 1], [659.25, 1], [659.25, 2],
+        [659.25, 1], [659.25, 1], [659.25, 2],
+        [659.25, 1], [783.99, 1], [523.25, 1], [587.33, 1],
+        [659.25, 4],
+        [698.46, 1], [698.46, 1], [698.46, 1], [698.46, 1],
+        [698.46, 1], [659.25, 1], [659.25, 1], [659.25, 1],
+        [659.25, 1], [587.33, 1], [587.33, 1], [659.25, 1],
+        [587.33, 2], [783.99, 2],
+        [0, 2]
+      ];
 
       const SoundEngine = (() => {
         let ctx = null;
@@ -3086,13 +3126,43 @@
           } catch (_) {}
         }
 
-        function playCarolStep() {
-          const noteIdx = CAROL_MELODY[carolCursor % CAROL_MELODY.length];
-          carolCursor += 1;
-          playFoley('celesta', noteIdx / PENTATONIC_HZ.length);
+        function playCelestaHz(freq, durBeats) {
+          if (!enabled || !freq) return;
+          const ac = ensureCtx();
+          if (!ac) return;
+          const now = ac.currentTime;
+          const decay = Math.max(0.65, durBeats * (CAROL_BEAT_MS / 1000) * 1.15);
+          try {
+            const osc = ac.createOscillator();
+            const overtone = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.type = 'sine';
+            overtone.type = 'triangle';
+            osc.frequency.setValueAtTime(freq, now);
+            overtone.frequency.setValueAtTime(freq * 2, now);
+            gain.gain.setValueAtTime(0.052, now);
+            gain.gain.exponentialRampToValueAtTime(0.0008, now + decay);
+            osc.connect(gain);
+            overtone.connect(gain);
+            gain.connect(ac.destination);
+            osc.start(now);
+            overtone.start(now);
+            osc.stop(now + decay + 0.03);
+            overtone.stop(now + decay + 0.03);
+          } catch (_) {}
         }
 
-        return { unlockAndEnable, toggle, playFoley, playCarolStep };
+        // Plays one note; returns { ms until next note, isBarStart, isLong }.
+        function playCarolStep() {
+          const [freq, beats] = CAROL_NOTES[carolCursor % CAROL_NOTES.length];
+          let beatPos = 0;
+          for (let i = 0; i < carolCursor % CAROL_NOTES.length; i++) beatPos += CAROL_NOTES[i][1];
+          carolCursor += 1;
+          playCelestaHz(freq, beats);
+          return { ms: beats * CAROL_BEAT_MS, isBarStart: beatPos % 4 === 0, isLong: beats >= 2, isRest: !freq };
+        }
+
+        return { unlockAndEnable, toggle, playFoley, playCarolStep, playCelestaHz };
       })();
 
       // =========================================================================
@@ -4396,6 +4466,24 @@
         });
       }
 
+      // Photo ornaments: user photos replace every character when added.
+      // Processed locally in the browser only; nothing is uploaded.
+      const photoOrnamentState = { textures: [], active: false };
+      const photoDiscGeo = new THREE.CircleGeometry(0.30, 48);
+      const photoRingGeo = new THREE.TorusGeometry(0.30, 0.012, 10, 64);
+      function applyPhotoToRig(rig, idx) {
+        if (!rig.photoGroup) return;
+        if (photoOrnamentState.active && photoOrnamentState.textures.length) {
+          rig.photoMat.map = photoOrnamentState.textures[idx % photoOrnamentState.textures.length];
+          rig.photoMat.needsUpdate = true;
+          rig.mesh.visible = false;
+          rig.photoGroup.visible = true;
+        } else {
+          rig.mesh.visible = true;
+          rig.photoGroup.visible = false;
+        }
+      }
+
       function createMochiFrogOrnamentRig() {
         const root = new THREE.Group();
 
@@ -4426,11 +4514,21 @@
         aura.scale.set(0.86, 0.86, 1);
         billboard.add(aura);
 
+        const photoGroup = new THREE.Group();
+        photoGroup.position.y = -0.38;
+        photoGroup.visible = false;
+        const photoMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+        const photoMesh = new THREE.Mesh(photoDiscGeo, photoMat);
+        photoGroup.add(photoMesh);
+        const photoRing = new THREE.Mesh(photoRingGeo, goldThreadMat);
+        photoGroup.add(photoRing);
+        billboard.add(photoGroup);
+
         const hitMesh = new THREE.Mesh(hitSphereGeo, hitHiddenMat);
         hitMesh.position.y = -0.36;
         billboard.add(hitMesh);
 
-        return { root, billboard, mesh, shaderMat, clasp, thread, aura, hitMesh };
+        return { root, billboard, mesh, shaderMat, clasp, thread, aura, hitMesh, photoGroup, photoMesh, photoMat };
       }
 
       // =========================================================================
@@ -4553,6 +4651,7 @@
           dragLocalTarget: new THREE.Vector3()
         };
 
+        applyPhotoToRig(rig, idx);
         rig.hitMesh.userData.mochiItem = item;
         mochiHitMeshes.push(rig.hitMesh);
         mochiItems.push(item);
@@ -4882,6 +4981,71 @@
         triggerMochiDominoWave();
       });
 
+      // Add Photos: replace every character ornament with user photos.
+      // Files are decoded and thumbnailed locally; nothing leaves the device.
+      const photoFileInput = document.getElementById('photoFileInput');
+      const addPhotoBtn = document.getElementById('addPhotoBtn');
+      const removePhotoBtn = document.getElementById('removePhotoBtn');
+
+      async function photoFileToTexture(file) {
+        let bmp = null;
+        try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+        catch (err) { bmp = await createImageBitmap(file); }
+        const SIZE = 384;
+        const cvs = document.createElement('canvas');
+        cvs.width = SIZE; cvs.height = SIZE;
+        const ctx = cvs.getContext('2d');
+        const side = Math.min(bmp.width, bmp.height);
+        ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, SIZE, SIZE);
+        if (bmp.close) bmp.close();
+        const tex = new THREE.CanvasTexture(cvs);
+        tex.encoding = THREE.sRGBEncoding;
+        tex.anisotropy = 4;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.generateMipmaps = true;
+        return tex;
+      }
+
+      function refreshPhotoOrnaments() {
+        mochiItems.forEach((m, i) => applyPhotoToRig(m.rig, i));
+        applyPhotoToRig(emergingRig, 0);
+        removePhotoBtn.hidden = !photoOrnamentState.active;
+        addPhotoBtn.classList.toggle('active', photoOrnamentState.active);
+      }
+
+      addPhotoBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        wakeUI();
+        photoFileInput.click();
+      });
+
+      photoFileInput.addEventListener('change', async () => {
+        const files = Array.from(photoFileInput.files || []).slice(0, 24);
+        photoFileInput.value = '';
+        if (!files.length) return;
+        const textures = [];
+        for (const f of files) {
+          try { textures.push(await photoFileToTexture(f)); } catch (err) { /* skip unreadable file */ }
+        }
+        if (!textures.length) return;
+        photoOrnamentState.textures.forEach((t) => t.dispose());
+        photoOrnamentState.textures = textures;
+        photoOrnamentState.active = true;
+        refreshPhotoOrnaments();
+        triggerMochiDominoWave();
+        pulseAura();
+      });
+
+      removePhotoBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        wakeUI();
+        photoOrnamentState.textures.forEach((t) => t.dispose());
+        photoOrnamentState.textures = [];
+        photoOrnamentState.active = false;
+        refreshPhotoOrnaments();
+        triggerMochiDominoWave();
+      });
+
       document.querySelectorAll('.spatial-mode-btn').forEach((btn) => {
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -4971,7 +5135,8 @@
           wakeUI();
           SoundEngine.unlockAndEnable();
           const idx = clamp(parseInt(btn.dataset.palette || '0', 10), 0, HAUTE_PALETTES.length - 1);
-          SoundEngine.playFoley('celesta', 0.35 + idx * 0.1);
+          // Palette buttons sing do-re-mi-fa-sol-la (C4 D4 E4 F4 G4 A4).
+          SoundEngine.playCelestaHz([261.63, 293.66, 329.63, 349.23, 392.00, 440.00][idx], 1);
           pulseAura();
           state.autoSymphony = false;
           document.getElementById('autoSymphonyBtn').classList.remove('active');
@@ -4991,7 +5156,8 @@
           state.symphonyClock = 0;
           applyHautePalette((state.auroraIdx + 1) % HAUTE_PALETTES.length, true);
         }
-        SoundEngine.playFoley('reveal');
+        // Seventh button of the row completes do-re-mi-fa-sol-la-si.
+        SoundEngine.playCelestaHz(493.88, 1);
         pulseAura();
       });
 
@@ -5098,26 +5264,25 @@
           state.concertTimer = null;
         }
         if (state.autoConcert) {
-          SoundEngine.playCarolStep();
-          let concertStep = 0;
           const concertTick = () => {
             if (!state.autoConcert) { state.concertTimer = null; return; }
-            concertStep += 1;
-            SoundEngine.playCarolStep();
-            const pick = mochiItems[Math.floor(Math.random() * mochiItems.length)];
-            if (pick) {
-              const accent = concertStep % 8 === 0;
-              pick.squishVel -= accent ? 4.4 : 2.6;
-              pick.velZ += accent ? 3.0 : 1.8;
-              if (accent) {
-                const wp = new THREE.Vector3();
-                pick.anchor.getWorldPosition(wp);
-                spawnStardustBurst(wp, 10, true);
+            const step = SoundEngine.playCarolStep();
+            if (!step.isRest) {
+              const pick = mochiItems[Math.floor(Math.random() * mochiItems.length)];
+              if (pick) {
+                const accent = step.isBarStart || step.isLong;
+                pick.squishVel -= accent ? 4.4 : 2.6;
+                pick.velZ += accent ? 3.0 : 1.8;
+                if (step.isLong) {
+                  const wp = new THREE.Vector3();
+                  pick.anchor.getWorldPosition(wp);
+                  spawnStardustBurst(wp, 10, true);
+                }
               }
             }
-            state.concertTimer = setTimeout(concertTick, concertStep % 2 === 0 ? 430 : 350);
+            state.concertTimer = setTimeout(concertTick, step.ms);
           };
-          state.concertTimer = setTimeout(concertTick, 390);
+          concertTick();
         }
         pulseAura();
       });
@@ -5944,6 +6109,10 @@
           u.uSquish.value = m.squish + Math.sin(elapsed * 2.2 + m.wavePhase) * 0.035;
           u.uSwayPhase.value = elapsed * wiggleFreq + m.wavePhase;
           u.uWiggleAmp.value = 0.015 + state.wiggleTempo * 0.024 + Math.abs(m.velZ) * 0.012;
+          if (m.rig.photoGroup.visible) {
+            const stretch = clamp(1 + u.uSquish.value * 0.30, 0.72, 1.32);
+            m.rig.photoGroup.scale.set(1 / Math.sqrt(stretch), stretch, 1);
+          }
 
           if (m.mirrorSprite) {
             m.mirrorSprite.position.set(m.curPos.x, m.curPos.y * 0.72, m.curPos.z);
